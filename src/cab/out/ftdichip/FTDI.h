@@ -87,13 +87,17 @@ public:
    FT_STATUS GetLatencyTimer(uint8_t& ucLatency);
    FT_STATUS Purge(uint32_t dwMask);
 
-   bool IsOpen() const { return m_ftdiContext != nullptr && m_isOpen; }
+   bool IsOpen() const { return m_isOpen && (m_d2xxHandle != nullptr || m_ftdiContext != nullptr); }
 
 private:
    static std::mutex s_openMutex;
 
    struct ftdi_context* m_ftdiContext;
    bool m_isOpen;
+
+   // Windows only: handle of a device opened through FTDI's own D2XX driver (ftd2xx.dll), nullptr when the device
+   // is not open or was opened through libftdi. Devices bound to FTDI's driver cannot be opened by libusb/libftdi.
+   void* m_d2xxHandle;
 
    FT_STATUS ConvertLibftdiError(int error);
 };
