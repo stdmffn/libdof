@@ -6,7 +6,9 @@
 #include <vector>
 
 #ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
+#endif
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
@@ -40,7 +42,9 @@ namespace
    };
 
    constexpr ULONG D2XX_FT245R_ID = (0x0403UL << 16) | 0x6001UL; // VID << 16 | PID, as reported by D2XX
-   constexpr ULONG D2XX_FLAGS_OPENED = 1;
+
+   // FT_CreateDeviceInfoList builds a process wide list that FT_GetDeviceInfoList copies whole: scans must not overlap
+   std::mutex s_d2xxListMutex;
 
    struct D2XX
    {
@@ -72,7 +76,8 @@ namespace
       static const D2XX d2xx = []()
       {
          D2XX d {};
-         // System32 holds the build matching the process (WOW64 redirects 32 bit processes to SysWOW64)
+         // FTDI's driver installs ftd2xx.dll in System32, which holds the build matching the process (WOW64 redirects
+         // 32 bit processes to SysWOW64). Only System32 is searched, so a DLL placed beside the application is not used.
          HMODULE module = LoadLibraryExW(L"ftd2xx.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
          if (!module)
          {
@@ -97,14 +102,17 @@ namespace
       return d2xx;
    }
 
-   // FT245R chips seen by the D2XX driver. Chips already opened by another process report no serial number and are
-   // skipped, as they cannot be opened. Returns false when the driver is not available.
+   // FT245R chips seen by the D2XX driver. A chip reported without serial number (D2XX blanks it while the chip is
+   // open) is skipped, as it can not be opened by serial. Returns false when the driver is not available.
+   // When the driver lists chips, libftdi is not asked: a setup mixing FTDI's driver and a libusb driver (WinUSB,
+   // libusbK) for different chips only gets the chips on FTDI's driver.
    bool ListD2XXDevices(std::vector<FTDI::FT_DEVICE_INFO_NODE>& devices)
    {
       devices.clear();
       const D2XX& d2xx = GetD2XX();
       if (!d2xx.loaded)
          return false;
+      std::lock_guard<std::mutex> lock(s_d2xxListMutex);
       DWORD count = 0;
       if (d2xx.CreateDeviceInfoList(&count) != 0 || count == 0)
          return true;
@@ -117,9 +125,9 @@ namespace
          if (node.ID != D2XX_FT245R_ID)
             continue;
          const std::string serial(node.SerialNumber, strnlen(node.SerialNumber, sizeof(node.SerialNumber)));
-         if ((node.Flags & D2XX_FLAGS_OPENED) || serial.empty())
+         if (serial.empty())
          {
-            Log::Write("FTDI D2XX: skipping an FT245R chip that is in use by another program");
+            Log::Warning("FTDI D2XX: skipping an FT245R chip reported without serial number (it may be in use by another program)");
             continue;
          }
          FTDI::FT_DEVICE_INFO_NODE info;
@@ -136,7 +144,7 @@ namespace
    }
 
    // D2XX status codes use the same values as FTDI::FT_STATUS
-   FTDI::FT_STATUS FromD2XX(FT_STATUS_D2XX status) { return status <= FTDI::FT_OTHER_ERROR ? static_cast<FTDI::FT_STATUS>(status) : FTDI::FT_OTHER_ERROR; }
+   FTDI::FT_STATUS FromD2XX(FT_STATUS_D2XX status) { return status <= static_cast<FT_STATUS_D2XX>(FTDI::FT_OTHER_ERROR) ? static_cast<FTDI::FT_STATUS>(status) : FTDI::FT_OTHER_ERROR; }
 }
 #endif
 
